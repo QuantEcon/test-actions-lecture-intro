@@ -1,5 +1,5 @@
 # The canary's copy of templates/deploy-release.yml, at @v0 as the template
-# has it (it was pinned @v0.22.0 while that release was staged).
+# has it.
 #
 # This repository keeps publish.yml on `publish*` tags, which prerequisite 5
 # below says to disable. The canary's releases are made by publish.yml with
