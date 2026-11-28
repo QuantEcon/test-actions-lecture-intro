@@ -5,8 +5,9 @@
 # below says to disable. The canary's releases are made by publish.yml with
 # GITHUB_TOKEN, and a release made by GITHUB_TOKEN starts no workflow, so
 # this file never runs on them; it runs on a dispatch, and on a release a
-# person re-publishes. A release made by hand on a new tag here would run
-# both deploys, so don't make one.
+# person re-publishes. A release made by hand on a new tag here would start
+# both workflows, and this one would fail until publish.yml attaches the
+# site, so don't make one.
 #
 # Deploy Release Workflow (GitHub Pages)
 #
