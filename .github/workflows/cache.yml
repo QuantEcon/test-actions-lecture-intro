@@ -68,7 +68,7 @@ jobs:
       # Build all requested formats and save cache.
       # Only saves if ALL builds succeed — preserves existing cache on failure.
       - name: Build and cache
-        uses: quantecon/actions/build-jupyter-cache@v0
+        uses: quantecon/actions/build-jupyter-cache@v0.22.0
         with:
           builders: 'html'
           source-dir: 'lectures'
