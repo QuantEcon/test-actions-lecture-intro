@@ -1,5 +1,5 @@
-# The canary's copy of templates/deploy-release.yml, pinned @v0.22.0 while
-# QuantEcon/actions v0.22.0 is staged; it moves to @v0 with the release.
+# The canary's copy of templates/deploy-release.yml, at @v0 as the template
+# has it (it was pinned @v0.22.0 while that release was staged).
 #
 # This repository keeps publish.yml on `publish*` tags, which prerequisite 5
 # below says to disable. The canary's releases are made by publish.yml with
@@ -68,7 +68,7 @@ jobs:
       contents: read            # Required to read the release
       pages: write              # Required for GitHub Pages deployment
       id-token: write           # Required for GitHub Pages OIDC
-    uses: quantecon/actions/.github/workflows/deploy-release.yml@v0.22.0
+    uses: quantecon/actions/.github/workflows/deploy-release.yml@v0
     with:
       tag: ${{ inputs.tag }}
       # asset-name: 'lecture-python-html'   # Only if a release holds two archives for its tag
