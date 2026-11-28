@@ -1,0 +1,73 @@
+# The canary's copy of templates/deploy-release.yml, pinned @v0.22.0 while
+# QuantEcon/actions v0.22.0 is staged; it moves to @v0 with the release.
+#
+# This repository keeps publish.yml on `publish*` tags, which prerequisite 5
+# below says to disable. The canary's releases are made by publish.yml with
+# GITHUB_TOKEN, and a release made by GITHUB_TOKEN starts no workflow, so
+# this file never runs on them; it runs on a dispatch, and on a release a
+# person re-publishes. A release made by hand on a new tag here would run
+# both deploys, so don't make one.
+#
+# Deploy Release Workflow (GitHub Pages)
+#
+# For a lecture repository whose site is built elsewhere and arrives as one
+# of its releases: it deploys that release to GitHub Pages, and rolls back by
+# deploying an earlier one. It calls the reusable workflow
+# quantecon/actions/.github/workflows/deploy-release.yml, which restores the
+# release's site (restore-gh-pages) and deploys it (publish-gh-pages); see
+# docs/user/workflows/deploy-release.md in QuantEcon/actions.
+#
+#   On a release published for a `publish-*` tag, it deploys that release.
+#   On a dispatch with a tag, it deploys that tag's release: the rollback.
+#     gh workflow run deploy-release.yml -f tag=publish-2026-11-27
+#
+# A repository that builds and publishes its own site uses publish.yml, and
+# restore.yml to put an earlier release back, instead of this file.
+#
+# Copy to your repository as .github/workflows/deploy-release.yml.
+#
+# Prerequisites:
+#   1. Releases that hold the site, as publish-gh-pages' release mode makes
+#      them: an archive, its checksum and a manifest.
+#   2. GitHub Pages with Source → "GitHub Actions" (Settings → Pages).
+#   3. The tag pattern `publish*` allowed under Settings → Environments →
+#      github-pages → Deployment branches and tags, beside the default
+#      branch: a release event runs on its tag.
+#   4. A release made by GITHUB_TOKEN starts no workflow, so the release must
+#      come from a person, an App or another token.
+#   5. No other workflow here that deploys on a `publish*` tag: a release
+#      creates its tag, and a publish.yml that runs on the tag's push would
+#      deploy over this one. Disable it (Actions → the workflow → Disable
+#      workflow): removing the file protects only tags on later commits.
+#   6. This file at the commit each release's tag points at: a release event
+#      runs the workflow from the tagged commit.
+#
+# Versions: @v0 = the workflow at the latest 0.x release (floating). Pinning
+# it at @v0.x.y pins the workflow's jobs, but the actions inside it still run
+# at @v0 (docs/user/versioning.md in QuantEcon/actions). Releases at:
+#   https://github.com/quantecon/actions/releases
+
+name: Deploy Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The tag of the release to deploy, such as publish-2026-11-27'
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    # A called workflow gets at most what its caller grants: reading the
+    # release, and the Pages deploy.
+    permissions:
+      contents: read            # Required to read the release
+      pages: write              # Required for GitHub Pages deployment
+      id-token: write           # Required for GitHub Pages OIDC
+    uses: quantecon/actions/.github/workflows/deploy-release.yml@v0.22.0
+    with:
+      tag: ${{ inputs.tag }}
+      # asset-name: 'lecture-python-html'   # Only if a release holds two archives for its tag
