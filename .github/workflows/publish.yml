@@ -143,7 +143,7 @@ jobs:
 
       # ─── Upload ──────────────────────────────────────────────────
       - name: Upload the site for GitHub Pages
-        uses: quantecon/actions/publish-gh-pages@v0.23.0
+        uses: quantecon/actions/publish-gh-pages@v0
         with:
           mode: 'upload'            # The deploy job below deploys it
           build-dir: '_build/html'
@@ -169,7 +169,7 @@ jobs:
     steps:
       - name: Publish to GitHub Pages
         id: publish
-        uses: quantecon/actions/publish-gh-pages@v0.23.0
+        uses: quantecon/actions/publish-gh-pages@v0
         with:
           mode: 'deploy'
 
@@ -210,7 +210,7 @@ jobs:
           path: _build/html
 
       - name: Attach the site to the release
-        uses: quantecon/actions/publish-gh-pages@v0.23.0
+        uses: quantecon/actions/publish-gh-pages@v0
         with:
           mode: 'release'
           build-dir: '_build/html'
