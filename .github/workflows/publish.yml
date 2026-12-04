@@ -82,7 +82,7 @@ jobs:
 
       # ─── Environment Setup ───────────────────────────────────────
       - name: Setup environment
-        uses: quantecon/actions/setup-environment@v0
+        uses: quantecon/actions/setup-environment@v0.24.0
 
       # ─── Cache Restore ───────────────────────────────────────────
       # Only _build/.jupyter_cache, not the whole _build, so nothing
@@ -91,7 +91,7 @@ jobs:
       # the environment, so a publish never restores outputs that
       # other packages made.
       - name: Restore execution cache
-        uses: quantecon/actions/restore-jupyter-cache@v0
+        uses: quantecon/actions/restore-jupyter-cache@v0.24.0
         with:
           cache-type: 'execution'      # _build/.jupyter_cache only
 
@@ -99,19 +99,19 @@ jobs:
       # The cache gives Jupyter Book pre-executed notebooks, so only
       # changed lectures are re-executed.
       - name: Build notebooks
-        uses: quantecon/actions/build-lectures@v0
+        uses: quantecon/actions/build-lectures@v0.24.0
         with:
           builder: 'jupyter'
           source-dir: 'lectures'
 
       - name: Build PDF
-        uses: quantecon/actions/build-lectures@v0
+        uses: quantecon/actions/build-lectures@v0.24.0
         with:
           builder: 'pdflatex'
           source-dir: 'lectures'
 
       - name: Build HTML
-        uses: quantecon/actions/build-lectures@v0
+        uses: quantecon/actions/build-lectures@v0.24.0
         with:
           builder: 'html'
           source-dir: 'lectures'
@@ -143,7 +143,7 @@ jobs:
 
       # ─── Upload ──────────────────────────────────────────────────
       - name: Upload the site for GitHub Pages
-        uses: quantecon/actions/publish-gh-pages@v0
+        uses: quantecon/actions/publish-gh-pages@v0.24.0
         with:
           mode: 'upload'            # The deploy job below deploys it
           build-dir: '_build/html'
@@ -169,7 +169,7 @@ jobs:
     steps:
       - name: Publish to GitHub Pages
         id: publish
-        uses: quantecon/actions/publish-gh-pages@v0
+        uses: quantecon/actions/publish-gh-pages@v0.24.0
         with:
           mode: 'deploy'
 
@@ -210,7 +210,7 @@ jobs:
           path: _build/html
 
       - name: Attach the site to the release
-        uses: quantecon/actions/publish-gh-pages@v0
+        uses: quantecon/actions/publish-gh-pages@v0.24.0
         with:
           mode: 'release'
           build-dir: '_build/html'
