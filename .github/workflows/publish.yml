@@ -210,7 +210,7 @@ jobs:
           path: _build/html
 
       - name: Attach the site to the release
-        uses: quantecon/actions/publish-gh-pages@v0.24.1
+        uses: quantecon/actions/publish-gh-pages@v0
         with:
           mode: 'release'
           build-dir: '_build/html'
