@@ -14,8 +14,10 @@
 # siblings run at the candidate too. What the gate does not cover: how
 # consumers fetch the actions by tag; build-jupyter-cache exactly as shipped;
 # setup-environment outside a container; setup-latex; deploy-cloudflare;
-# preview-workers; and the previews' pull-request half (the pr-<N> alias,
-# change detection, the comment).
+# preview-workers; preview-cloudflare's Workers mode before v0.25.0 (it is
+# covered from v0.25.0, and an older candidate skips that leg); and the
+# previews' pull-request half (the pr-<N> alias, change detection, the
+# comment).
 #
 # The two deploy jobs use environments that allow main only, and only they
 # hold secrets. So on any other branch they are refused and the run is red;
@@ -60,6 +62,8 @@ env:
   # .github/container-pins.txt, so it is not pruned.
   GATE_IMAGE: ghcr.io/quantecon/quantecon-build@sha256:d7676921274c293603a34d1592a18352737794200e7563071417ef08cb93976d
   # The previews' alias. One alias, overwritten each run, so none build up.
+  # The Workers preview is served at <alias>-<worker-name>, which must fit in
+  # 63 characters, so this alias leaves the Worker's name 41.
   GATE_ALIAS: dispatch-release-gate
 
 jobs:
@@ -312,6 +316,8 @@ jobs:
     outputs:
       netlify-url: ${{ steps.netlify.outputs.deploy-url }}
       cloudflare-url: ${{ steps.cloudflare.outputs.deploy-url }}
+      workers: ${{ steps.has-workers.outputs.workers }}
+      workers-url: ${{ steps.cloudflare-workers.outputs.deploy-url }}
     steps:
       # As templates/ci.yml's deploy job does. It runs no code from it.
       - name: Check out the fixture
@@ -326,6 +332,44 @@ jobs:
           ref: ${{ needs.candidate.outputs.sha }}
           path: actions-repo
           persist-credentials: false
+
+      # preview-cloudflare has a Workers mode from QuantEcon/actions v0.25.0
+      # (QuantEcon/actions#402). An older candidate's action has no
+      # worker-name input, and would run the Workers leg's call as a Pages
+      # deploy with no project, so the leg runs only when the candidate's
+      # action.yml declares the input: a key at two spaces' indent in the
+      # top-level inputs: mapping. The check also finds build-dir there, which
+      # every version declares, or fails: a file it cannot read would
+      # otherwise skip the leg unnoticed.
+      - name: Check whether the candidate has Workers mode
+        id: has-workers
+        env:
+          ACTION_YML: actions-repo/preview-cloudflare/action.yml
+        run: |
+          set -euo pipefail
+          if [ ! -f "$ACTION_YML" ]; then
+            echo "::error::the candidate has no $ACTION_YML, so there is no preview-cloudflare to deploy with"
+            exit 1
+          fi
+          # The top-level inputs: mapping's keys, one to a line. It ends at
+          # the next line that starts with neither a space nor a comment.
+          inputs=$(awk '
+            { sub(/\r$/, "") }
+            /^inputs:[ \t]*(#.*)?$/ { inside = 1; next }
+            inside && /^[^ \t#]/ { inside = 0 }
+            inside && match($0, /^  [A-Za-z0-9_-]+:/) { print substr($0, 3, RLENGTH - 3) }
+          ' "$ACTION_YML")
+          if ! grep -qxF build-dir <<< "$inputs"; then
+            echo "::error::found no build-dir input in $ACTION_YML, which every version declares, so this step cannot tell whether the candidate has Workers mode. Inputs found: $(tr '\n' ' ' <<< "$inputs")"
+            exit 1
+          fi
+          if grep -qxF worker-name <<< "$inputs"; then
+            echo "workers=true" >> "$GITHUB_OUTPUT"
+            echo "The candidate's preview-cloudflare declares worker-name: the Cloudflare Workers leg runs."
+          else
+            echo "workers=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::This candidate's preview-cloudflare declares no worker-name input: it predates Workers mode (QuantEcon/actions v0.25.0), so the Cloudflare Workers leg is skipped."
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -358,8 +402,25 @@ jobs:
           project-name: qe-preview-canary
           dispatch-alias: ${{ inputs.self-test != 'nothing-deployed' && env.GATE_ALIAS || '' }}
 
+      # Only when the check above found Workers mode. The Worker's name and
+      # its account's subdomain are repository variables, which a dispatched
+      # run has.
+      - name: Deploy to Cloudflare Workers
+        id: cloudflare-workers
+        if: steps.has-workers.outputs.workers == 'true'
+        uses: ./actions-repo/preview-cloudflare
+        with:
+          build-dir: site
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          worker-name: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          account-subdomain: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          dispatch-alias: ${{ inputs.self-test != 'nothing-deployed' && env.GATE_ALIAS || '' }}
+
       # By content, never by status alone: a Cloudflare Pages preview answers
-      # 200 with index.html for a path it does not have.
+      # 200 with index.html for a path it does not have. The Workers preview
+      # is checked too when its leg ran; the step keeps its name from before
+      # that leg.
       - name: Check both previews serve this build
         env:
           SHA: ${{ needs.candidate.outputs.sha }}
@@ -367,6 +428,9 @@ jobs:
           NETLIFY_URL: ${{ steps.netlify.outputs.deploy-url }}
           CLOUDFLARE_DEPLOYED: ${{ steps.cloudflare.outputs.deployed }}
           CLOUDFLARE_URL: ${{ steps.cloudflare.outputs.deploy-url }}
+          WORKERS: ${{ steps.has-workers.outputs.workers }}
+          WORKERS_DEPLOYED: ${{ steps.cloudflare-workers.outputs.deployed }}
+          WORKERS_URL: ${{ steps.cloudflare-workers.outputs.deploy-url }}
         run: |
           set -uo pipefail
           marker="gate-marker-$GITHUB_RUN_ID.txt"
@@ -388,6 +452,9 @@ jobs:
           failed=0
           serves Netlify "$NETLIFY_DEPLOYED" "$NETLIFY_URL" || failed=1
           serves "Cloudflare Pages" "$CLOUDFLARE_DEPLOYED" "$CLOUDFLARE_URL" || failed=1
+          if [ "$WORKERS" = true ]; then
+            serves "Cloudflare Workers" "$WORKERS_DEPLOYED" "$WORKERS_URL" || failed=1
+          fi
           exit "$failed"
 
   # As the canary's ci.yml builds: the build cache, then the HTML with the PDF
@@ -533,6 +600,8 @@ jobs:
           FROM: ${{ needs.candidate.outputs.from }}
           NETLIFY_URL: ${{ needs.preview-deploy.outputs.netlify-url }}
           CLOUDFLARE_URL: ${{ needs.preview-deploy.outputs.cloudflare-url }}
+          WORKERS: ${{ needs.preview-deploy.outputs.workers }}
+          WORKERS_URL: ${{ needs.preview-deploy.outputs.workers-url }}
           PAGE_URL: ${{ needs.publish-deploy.outputs.page-url }}
         run: |
           set -uo pipefail
@@ -557,6 +626,10 @@ jobs:
             jq -r 'to_entries[] | "| `\(.key)` | \(.value.result) |"' <<< "$NEEDS"
             echo "| Netlify preview | ${NETLIFY_URL:-none} |"
             echo "| Cloudflare preview | ${CLOUDFLARE_URL:-none} |"
+            # Only when the candidate has Workers mode, so the leg ran.
+            if [ "$WORKERS" = true ]; then
+              echo "| Cloudflare Workers preview | ${WORKERS_URL:-none} |"
+            fi
             echo "| GitHub Pages | ${PAGE_URL:-none} |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$red" ]; then
