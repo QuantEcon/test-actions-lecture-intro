@@ -75,3 +75,4 @@ We also thank Noritaka Kudoh for encouraging us to start this project and provid
 
 
 Staged check of QuantEcon/actions v0.25.0 (preview-cloudflare, the released tag): push 1.
+Staged check of QuantEcon/actions v0.25.0 (preview-cloudflare, the released tag): push 2.
