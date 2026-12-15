@@ -1,0 +1,587 @@
+# QuantEcon/actions v0.25.0's preview-cloudflare, the released tag, staged on
+# the canary as QuantEcon/test-actions-lecture-intro#106 staged its candidate
+# (QuantEcon/actions#403): Workers mode on the canary's own Worker,
+# qe-preview-canary, and Pages mode, the legacy one, on the canary's Pages
+# project. For a branch of the canary, not for main.
+#
+# The candidate is the tag named in every `uses:` line below, since `uses:`
+# takes no expression: set them all to the ref under test.
+#
+# ci.yml previews in both modes too, unkeyed, on the same Worker and Pages
+# project, so each mode's comment here has the key staged-0250 and stays
+# apart from ci.yml's. Both upload to pr-<number>, ci.yml's after its lecture
+# build, so this check reads the alias before ci.yml's deploy moves it.
+#
+# How to run it:
+#   1. Push this file to .github/workflows/ on a canary branch, with an edit to
+#      lectures/about.md, and open a pull request from that branch.
+#      - placeholder posts the Workers comment, pending.
+#      - workers, which waits for it, uploads a small site to pr-<number>,
+#        replacing that comment in place, and asserts the outputs, the URLs,
+#        a missing page's 404 with the site's 404.html, the comment, and that
+#        production is untouched.
+#      - pages deploys the same kind of site in Pages mode, with a comment of
+#        its own key.
+#      - wrong-mode makes three calls that break a mode rule, each of which
+#        must fail before anything is installed.
+#      - annotations reads the jobs' annotations: Pages mode's legacy notice,
+#        in the pages job alone, and the wrong-mode calls' errors.
+#   2. Push one more commit to the branch. The same deploy-url must serve the
+#      new build, and the first run's version URL the old one.
+#   3. Dispatch the workflow on the branch. Each mode deploys to a dispatch-
+#      alias of its own, with no comment.
+name: preview-cloudflare Workers check (QuantEcon/actions v0.25.0)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  placeholder:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      comment-id: ${{ steps.found.outputs.id }}
+    steps:
+      # platform: workers, which agrees with the names given.
+      - uses: quantecon/actions/preview-cloudflare@v0.25.0
+        id: placeholder
+        with:
+          placeholder: 'true'
+          platform: workers
+          worker-name: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          account-subdomain: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          comment-key: staged-0250
+
+      - name: Find the pending comment
+        id: found
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DEPLOYED: ${{ steps.placeholder.outputs.deployed }}
+        run: |
+          set -euo pipefail
+          [ "$DEPLOYED" = false ] || { echo "::error::the placeholder's deployed is [$DEPLOYED], not false"; exit 1; }
+          if compgen -G "$RUNNER_TEMP/preview-cloudflare.*" > /dev/null; then
+            echo "::error::the placeholder installed the CLI: $(compgen -G "$RUNNER_TEMP/preview-cloudflare.*")"; exit 1
+          fi
+          echo "✓ deployed is false, and nothing was installed"
+          gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- quantecon-preview:workers:staged-0250 -->"))) | [.id, (.body | split("\n")[1])] | @tsv' > comments.tsv
+          cat comments.tsv
+          [ "$(wc -l < comments.tsv)" -eq 1 ] || { echo "::error::expected one staged-0250 Workers comment, found $(wc -l < comments.tsv)"; exit 1; }
+          IFS=$'\t' read -r id heading < comments.tsv
+          [ "$heading" = "## ⏳ Cloudflare Workers Preview Building… (staged-0250)" ] || { echo "::error::the comment's heading is [$heading], not the pending one"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "✓ pending comment $id, under <!-- quantecon-preview:workers:staged-0250 -->"
+
+  workers:
+    needs: placeholder
+    # After the placeholder on a pull request, so that the deploy's comment
+    # can be seen to replace it; on its own on a dispatch.
+    if: ${{ !cancelled() && (needs.placeholder.result == 'success' || needs.placeholder.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read          # the previous run's version, and this run's start
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Build a site that names this run
+        env:
+          MARKER: "workers run ${{ github.run_id }}.${{ github.run_attempt }} at ${{ github.event.pull_request.head.sha || github.sha }}"
+          NOT_FOUND: "qe-staged-0250 not-found page"
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          for page in index about; do
+            printf '<!doctype html>\n<title>%s</title>\n<p id="marker">%s</p>\n' "$page" "$MARKER" > "site/$page.html"
+          done
+          printf '<!doctype html>\n<title>Not found</title>\n<p id="not-found">%s</p>\n<p id="marker">%s</p>\n' "$NOT_FOUND" "$MARKER" > site/404.html
+          echo "$MARKER" > "$RUNNER_TEMP/marker"
+
+      # The pull request's previous run of this workflow, whatever its
+      # conclusion: the version URL its upload printed, and the marker its
+      # site carried, which is built from its run id, attempt and commit.
+      - name: Find the previous run's version
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          prev=$(gh run list --repo "$REPO" --workflow preview-cloudflare-workers-check.yml --branch "$HEAD_REF" --event pull_request \
+            --limit 20 --json databaseId --jq ".[] | select(.databaseId != $RUN_ID) | .databaseId" | head -n 1)
+          if [ -z "$prev" ]; then echo "no earlier run on this branch"; exit 0; fi
+          old_marker=$(gh run view "$prev" --repo "$REPO" --json databaseId,attempt,headSha --jq '"workers run \(.databaseId).\(.attempt) at \(.headSha)"')
+          old_url=$(gh run view "$prev" --repo "$REPO" --log | grep -o '📌 This version: *https://[0-9a-f]\{8\}-[a-z0-9.-]*' | tail -n 1 | grep -o 'https://.*' || true)
+          if [ -z "$old_url" ]; then echo "run $prev printed no version URL"; exit 0; fi
+          mkdir -p "$RUNNER_TEMP/previous"
+          printf '%s\t%s\n' "$old_url" "$old_marker" | tee "$RUNNER_TEMP/previous/version.tsv"
+
+      # No platform: the mode follows the names, as for a caller moving from
+      # preview-workers.
+      - uses: quantecon/actions/preview-cloudflare@v0.25.0
+        id: preview
+        with:
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          worker-name: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          account-subdomain: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          build-dir: site
+          lectures-dir: lectures
+          comment-key: staged-0250
+          dispatch-alias: dispatch-canary-workers
+
+      - name: Assert what the action did
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKER: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          NOT_FOUND: "qe-staged-0250 not-found page"
+          OUTCOME: ${{ steps.preview.outcome }}
+          DEPLOYED: ${{ steps.preview.outputs.deployed }}
+          DEPLOY_URL: ${{ steps.preview.outputs.deploy-url }}
+          DEPLOYMENT_URL: ${{ steps.preview.outputs.deployment-url }}
+          CHANGED_FILES: ${{ steps.preview.outputs.changed-files }}
+          PENDING_ID: ${{ needs.placeholder.outputs.comment-id }}
+        run: |
+          set -euo pipefail
+          marker=$(cat "$RUNNER_TEMP/marker")
+          bad=0
+          fail() { echo "::error::$1"; bad=1; }
+          ok() { echo "✓ $1"; }
+          check() { local what=$1; shift; if "$@"; then ok "$what"; else fail "$what: no"; fi; }
+          # A page that holds the marker $2, following redirects as a browser
+          # does, with retries for a new alias to appear. Its body lands in
+          # $RUNNER_TEMP/page, and it prints the URL it ended at: Workers'
+          # static assets answer /<page>.html with a 307 to /<page>.
+          page() {
+            local final
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if final=$(curl -fsSL --max-time 15 -o "$RUNNER_TEMP/page" -w '%{url_effective}' "$1" 2>/dev/null) \
+                 && grep -qF "$2" "$RUNNER_TEMP/page"; then
+                printf '%s' "$final"; return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+          # A path the site has no file for: it must answer 404, with this
+          # build's 404.html. It prints the status, type and final URL.
+          missing() {
+            local got=''
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              got=$(curl -sSL --max-time 15 -o "$RUNNER_TEMP/missing" -w '%{http_code} %{content_type} %{url_effective}' "$1" 2>/dev/null || true)
+              if [ "${got%% *}" = 404 ] && grep -qF "$NOT_FOUND" "$RUNNER_TEMP/missing" && grep -qF "$marker" "$RUNNER_TEMP/missing"; then
+                printf '%s' "$got"; return 0
+              fi
+              sleep 5
+            done
+            printf '%s' "$got"; return 1
+          }
+
+          if [ "$EVENT_NAME" = pull_request ]; then alias="pr-$PR_NUMBER"; else alias=dispatch-canary-workers; fi
+          want="https://$alias-$WORKER.$SUBDOMAIN.workers.dev"
+          echo "deployed=[$DEPLOYED] deploy-url=[$DEPLOY_URL] deployment-url=[$DEPLOYMENT_URL]"
+          echo "changed-files=[$CHANGED_FILES]"
+          if [ "$OUTCOME" = success ] && [ "$DEPLOYED" = true ]; then ok "deployed is true"; else fail "outcome [$OUTCOME], deployed [$DEPLOYED]"; fi
+          if [ "$DEPLOY_URL" = "$want" ]; then ok "deploy-url is $want"; else fail "deploy-url is [$DEPLOY_URL], not $want"; fi
+          if page "$DEPLOY_URL/" "$marker" > /dev/null; then ok "deploy-url serves this run, [$marker]"; else fail "$DEPLOY_URL/ does not serve [$marker]"; fi
+          re="^https://[0-9a-f]{8}-$WORKER\\.$SUBDOMAIN\\.workers\\.dev$"
+          if [[ "$DEPLOYMENT_URL" =~ $re ]]; then ok "deployment-url is $DEPLOYMENT_URL"; else fail "deployment-url [$DEPLOYMENT_URL] is not https://<8 hex>-$WORKER.$SUBDOMAIN.workers.dev"; fi
+          if page "$DEPLOYMENT_URL/" "$marker" > /dev/null; then ok "deployment-url serves this run"; else fail "$DEPLOYMENT_URL/ does not serve [$marker]"; fi
+
+          # A missing page: 404, with the site's 404.html, at the alias and at
+          # the version (not_found_handling: 404-page).
+          for base in "$DEPLOY_URL" "$DEPLOYMENT_URL"; do
+            url="$base/no-such-page-$RUN_ID"
+            if got=$(missing "$url"); then
+              ok "$url answers [$got], with this build's 404.html"
+            else
+              fail "$url answers [$got], not 404 with this build's 404.html"
+            fi
+            echo "::group::$url's body"; cat "$RUNNER_TEMP/missing" || true; echo; echo "::endgroup::"
+          done
+
+          # The Worker's production URL still serves the dashboard's Hello
+          # World, as plain text: no upload is ever deployed to it.
+          prod="https://$WORKER.$SUBDOMAIN.workers.dev/"
+          type=$(curl -fsS --max-time 15 -o "$RUNNER_TEMP/prod" -w '%{content_type}' "$prod" || true)
+          if [[ "$type" == text/plain* ]] && ! grep -qF "$marker" "$RUNNER_TEMP/prod"; then
+            ok "production is untouched: $prod answers [$type] [$(head -c 60 "$RUNNER_TEMP/prod")]"
+          else
+            fail "production [$prod] answered [$type]"
+          fi
+
+          # Both modes put the pinned wrangler on the job's PATH.
+          cli=$(compgen -G "$RUNNER_TEMP/preview-cloudflare.*/bin/wrangler" || true)
+          on_path=$(command -v wrangler || true)
+          if [ -n "$cli" ] && [ "$on_path" = "$cli" ]; then ok "wrangler is on PATH, at $on_path"; else fail "wrangler on PATH is [$on_path], the action's is [$cli]"; fi
+
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if grep -qx 'lectures/about.md' <<< "$CHANGED_FILES"; then ok "changed-files lists lectures/about.md"; else fail "changed-files is [$CHANGED_FILES]"; fi
+            # The comment's link, followed as a browser follows it: it must
+            # stay on this preview's host, wherever Cloudflare sends it.
+            if final=$(page "$DEPLOY_URL/about.html" "$marker") && [[ "$final" == "$DEPLOY_URL/"* ]]; then
+              ok "the lecture link serves this run, at $final"
+            else
+              fail "$DEPLOY_URL/about.html does not serve [$marker] on $DEPLOY_URL (it ended at [${final:-nothing}])"
+            fi
+
+            gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/all.json"
+            jq -s '[add | .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- quantecon-preview:workers:staged-0250 -->")))]' "$RUNNER_TEMP/all.json" > "$RUNNER_TEMP/comments.json"
+            n=$(jq 'length' "$RUNNER_TEMP/comments.json")
+            if [ "$n" = 1 ]; then ok "one staged-0250 Workers comment"; else fail "$n staged-0250 Workers comments, not one"; fi
+            id=$(jq -r '.[0].id' "$RUNNER_TEMP/comments.json")
+            jq -r '.[0].body' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/body.md"
+            if [ "$id" = "$PENDING_ID" ]; then ok "the deploy replaced the placeholder's comment $id in place"; else fail "the comment is $id, the placeholder's was [$PENDING_ID]"; fi
+            check "the comment's first line is <!-- quantecon-preview:workers:staged-0250 -->" grep -qxF '<!-- quantecon-preview:workers:staged-0250 -->' <(sed -n 1p "$RUNNER_TEMP/body.md")
+            check "the comment's heading is ## ☁️ Cloudflare Workers Preview Ready! (staged-0250)" grep -qxF '## ☁️ Cloudflare Workers Preview Ready! (staged-0250)' <(sed -n 2p "$RUNNER_TEMP/body.md")
+            check "the comment names this commit" grep -qF "/commit/$HEAD_SHA)" "$RUNNER_TEMP/body.md"
+            check "the comment gives deploy-url" grep -qF "**Preview URL:** $DEPLOY_URL" "$RUNNER_TEMP/body.md"
+            check "the comment links the changed lecture" grep -qF "($DEPLOY_URL/about.html)" "$RUNNER_TEMP/body.md"
+            check "the comment names this version" grep -qF "**This deployment:** $DEPLOYMENT_URL " "$RUNNER_TEMP/body.md"
+            echo "::group::The comment"; cat "$RUNNER_TEMP/body.md"; echo "::endgroup::"
+            # ci.yml's own Workers comment, which has no key, is not this job's.
+            unkeyed=$(jq -rs --arg d "$DEPLOYMENT_URL" '[add | .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- quantecon-preview:workers -->")) and (.body | contains($d)))] | length' "$RUNNER_TEMP/all.json")
+            if [ "$unkeyed" = 0 ]; then ok "the unkeyed Workers comment does not name this version"; else fail "the unkeyed Workers comment names $DEPLOYMENT_URL"; fi
+
+            # Push 2: the alias has moved, and the last push's version still
+            # serves the last push.
+            if [ -f "$RUNNER_TEMP/previous/version.tsv" ]; then
+              IFS=$'\t' read -r old_url old_marker < "$RUNNER_TEMP/previous/version.tsv"
+              if [ "$old_url" != "$DEPLOYMENT_URL" ]; then ok "this version is not the last push's, $old_url"; else fail "this version is the last push's, $old_url"; fi
+              if page "$old_url/" "$old_marker" > /dev/null && ! grep -qF "$marker" "$RUNNER_TEMP/page"; then
+                ok "the last push's version, $old_url, still serves [$old_marker]"
+              else
+                fail "$old_url/ does not serve the last push's [$old_marker]"
+              fi
+            fi
+          else
+            if [ -z "$CHANGED_FILES" ]; then ok "changed-files is empty off a pull request"; else fail "changed-files is [$CHANGED_FILES] off a pull request"; fi
+            # No comment: none of the branch's pull request's preview comments
+            # was written since this run started.
+            started=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .run_started_at)
+            pr=$(gh pr list --repo "$REPO" --head "$REF_NAME" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then
+              gh api --paginate "repos/$REPO/issues/$pr/comments" > "$RUNNER_TEMP/all.json"
+              jq -rs --arg t "$started" 'add | .[] | select(.user.login == "github-actions[bot]" and ((.body | startswith("<!-- quantecon-preview:workers:staged-0250 -->")) or (.body | startswith("<!-- quantecon-preview:cloudflare:staged-0250 -->"))) and .updated_at >= $t) | "\(.id) \(.updated_at) \(.body | split("\n")[0])"' "$RUNNER_TEMP/all.json" > "$RUNNER_TEMP/written"
+              if [ ! -s "$RUNNER_TEMP/written" ]; then ok "no staged-0250 Workers or Pages comment on #$pr was written since this run started, $started"; else fail "preview comments on #$pr written since $started: $(tr '\n' ';' < "$RUNNER_TEMP/written")"; fi
+            else
+              echo "no open pull request from $REF_NAME"
+            fi
+          fi
+
+          exit "$bad"
+
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read          # this run's start
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Build a site that names this run
+        env:
+          MARKER: "pages run ${{ github.run_id }}.${{ github.run_attempt }} at ${{ github.event.pull_request.head.sha || github.sha }}"
+          NOT_FOUND: "qe-staged-0250 not-found page"
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          for page in index about; do
+            printf '<!doctype html>\n<title>%s</title>\n<p id="marker">%s</p>\n' "$page" "$MARKER" > "site/$page.html"
+          done
+          printf '<!doctype html>\n<title>Not found</title>\n<p id="not-found">%s</p>\n<p id="marker">%s</p>\n' "$NOT_FOUND" "$MARKER" > site/404.html
+          echo "$MARKER" > "$RUNNER_TEMP/marker"
+
+      # Pages mode as every caller gives it today: project-name, no
+      # platform. The comment has a key of its own, so that it stays apart
+      # from the one ci.yml's Pages step posts; both deploy to the
+      # project's pr-<number> branch, ci.yml's after its lecture build.
+      - uses: quantecon/actions/preview-cloudflare@v0.25.0
+        id: preview
+        with:
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          project-name: 'qe-preview-canary'
+          build-dir: site
+          lectures-dir: lectures
+          comment-key: staged-0250
+          dispatch-alias: dispatch-canary-pages
+
+      - name: Assert what the action did
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROJECT: qe-preview-canary
+          KEY: staged-0250
+          NOT_FOUND: "qe-staged-0250 not-found page"
+          OUTCOME: ${{ steps.preview.outcome }}
+          DEPLOYED: ${{ steps.preview.outputs.deployed }}
+          DEPLOY_URL: ${{ steps.preview.outputs.deploy-url }}
+          DEPLOYMENT_URL: ${{ steps.preview.outputs.deployment-url }}
+          CHANGED_FILES: ${{ steps.preview.outputs.changed-files }}
+        run: |
+          set -euo pipefail
+          marker=$(cat "$RUNNER_TEMP/marker")
+          bad=0
+          fail() { echo "::error::$1"; bad=1; }
+          ok() { echo "✓ $1"; }
+          check() { local what=$1; shift; if "$@"; then ok "$what"; else fail "$what: no"; fi; }
+          page() {
+            local final
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if final=$(curl -fsSL --max-time 15 -o "$RUNNER_TEMP/page" -w '%{url_effective}' "$1" 2>/dev/null) \
+                 && grep -qF "$2" "$RUNNER_TEMP/page"; then
+                printf '%s' "$final"; return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+          missing() {
+            local got=''
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              got=$(curl -sSL --max-time 15 -o "$RUNNER_TEMP/missing" -w '%{http_code} %{content_type} %{url_effective}' "$1" 2>/dev/null || true)
+              if [ "${got%% *}" = 404 ] && grep -qF "$NOT_FOUND" "$RUNNER_TEMP/missing" && grep -qF "$marker" "$RUNNER_TEMP/missing"; then
+                printf '%s' "$got"; return 0
+              fi
+              sleep 5
+            done
+            printf '%s' "$got"; return 1
+          }
+
+          if [ "$EVENT_NAME" = pull_request ]; then alias="pr-$PR_NUMBER"; else alias=dispatch-canary-pages; fi
+          want="https://$alias.$PROJECT.pages.dev"
+          echo "deployed=[$DEPLOYED] deploy-url=[$DEPLOY_URL] deployment-url=[$DEPLOYMENT_URL]"
+          echo "changed-files=[$CHANGED_FILES]"
+          if [ "$OUTCOME" = success ] && [ "$DEPLOYED" = true ]; then ok "deployed is true"; else fail "outcome [$OUTCOME], deployed [$DEPLOYED]"; fi
+          if [ "$DEPLOY_URL" = "$want" ]; then ok "deploy-url is $want"; else fail "deploy-url is [$DEPLOY_URL], not $want"; fi
+          re="^https://[a-z0-9-]+\\.$PROJECT\\.pages\\.dev$"
+          if [[ "$DEPLOYMENT_URL" =~ $re ]]; then ok "deployment-url is $DEPLOYMENT_URL"; else fail "deployment-url [$DEPLOYMENT_URL] is not https://<hash>.$PROJECT.pages.dev"; fi
+          if page "$DEPLOYMENT_URL/" "$marker" > /dev/null; then ok "deployment-url serves this run, [$marker]"; else fail "$DEPLOYMENT_URL/ does not serve [$marker]"; fi
+          if page "$DEPLOY_URL/" "$marker" > /dev/null; then ok "deploy-url serves this run"; else fail "$DEPLOY_URL/ does not serve [$marker]"; fi
+          url="$DEPLOYMENT_URL/no-such-page-$RUN_ID"
+          if got=$(missing "$url"); then ok "$url answers [$got], with this build's 404.html"; else fail "$url answers [$got], not 404 with this build's 404.html"; fi
+
+          # The project's production address has no deploy from this job.
+          prod="https://$PROJECT.pages.dev/"
+          code=$(curl -sSL --max-time 15 -o "$RUNNER_TEMP/prod" -w '%{http_code}' "$prod" || true)
+          if ! grep -qF "$marker" "$RUNNER_TEMP/prod"; then ok "production is untouched: $prod answers [$code], without this run's marker"; else fail "production [$prod] serves this run"; fi
+
+          cli=$(compgen -G "$RUNNER_TEMP/preview-cloudflare.*/bin/wrangler" || true)
+          on_path=$(command -v wrangler || true)
+          if [ -n "$cli" ] && [ "$on_path" = "$cli" ]; then ok "wrangler is on PATH, at $on_path"; else fail "wrangler on PATH is [$on_path], the action's is [$cli]"; fi
+
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if grep -qx 'lectures/about.md' <<< "$CHANGED_FILES"; then ok "changed-files lists lectures/about.md"; else fail "changed-files is [$CHANGED_FILES]"; fi
+            gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/all.json"
+            jq -s --arg m "<!-- quantecon-preview:cloudflare:$KEY -->" '[add | .[] | select(.user.login == "github-actions[bot]" and (.body | startswith($m)))]' "$RUNNER_TEMP/all.json" > "$RUNNER_TEMP/comments.json"
+            n=$(jq 'length' "$RUNNER_TEMP/comments.json")
+            if [ "$n" = 1 ]; then ok "one Pages comment with the key $KEY"; else fail "$n Pages comments with the key $KEY, not one"; fi
+            jq -r '.[0].body' "$RUNNER_TEMP/comments.json" > "$RUNNER_TEMP/body.md"
+            check "the comment's heading is ## ☁️ Cloudflare Preview Ready! ($KEY)" grep -qxF "## ☁️ Cloudflare Preview Ready! ($KEY)" <(sed -n 2p "$RUNNER_TEMP/body.md")
+            check "the comment names this commit" grep -qF "/commit/$HEAD_SHA)" "$RUNNER_TEMP/body.md"
+            check "the comment links the changed lecture" grep -qF "($DEPLOY_URL/about.html)" "$RUNNER_TEMP/body.md"
+            check "the comment names this deployment" grep -qF "**This deployment:** $DEPLOYMENT_URL " "$RUNNER_TEMP/body.md"
+            echo "::group::The comment"; cat "$RUNNER_TEMP/body.md"; echo "::endgroup::"
+            # ci.yml's own Pages comment, which has no key, is not this job's.
+            unkeyed=$(jq -rs --arg d "$DEPLOYMENT_URL" '[add | .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- quantecon-preview:cloudflare -->")) and (.body | contains($d)))] | length' "$RUNNER_TEMP/all.json")
+            if [ "$unkeyed" = 0 ]; then ok "the unkeyed Pages comment does not name this deployment"; else fail "the unkeyed Pages comment names $DEPLOYMENT_URL"; fi
+          else
+            if [ -z "$CHANGED_FILES" ]; then ok "changed-files is empty off a pull request"; else fail "changed-files is [$CHANGED_FILES] off a pull request"; fi
+            started=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .run_started_at)
+            pr=$(gh pr list --repo "$REPO" --head "$REF_NAME" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then
+              gh api --paginate "repos/$REPO/issues/$pr/comments" > "$RUNNER_TEMP/all.json"
+              jq -rs --arg t "$started" 'add | .[] | select(.user.login == "github-actions[bot]" and ((.body | startswith("<!-- quantecon-preview:workers:staged-0250 -->")) or (.body | startswith("<!-- quantecon-preview:cloudflare:staged-0250 -->"))) and .updated_at >= $t) | "\(.id) \(.updated_at) \(.body | split("\n")[0])"' "$RUNNER_TEMP/all.json" > "$RUNNER_TEMP/written"
+              if [ ! -s "$RUNNER_TEMP/written" ]; then ok "no staged-0250 Workers or Pages comment on #$pr was written since this run started, $started"; else fail "preview comments on #$pr written since $started: $(tr '\n' ';' < "$RUNNER_TEMP/written")"; fi
+            else
+              echo "no open pull request from $REF_NAME"
+            fi
+          fi
+
+          exit "$bad"
+
+  # Three calls that break a mode rule, each with everything a deploy needs
+  # besides, so that only the mode step can stop them before the install.
+  # This job runs no other call, so any CLI under RUNNER_TEMP is theirs.
+  wrong-mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: A site to deploy, were a call allowed
+        run: |
+          mkdir -p site
+          printf '<!doctype html>\n<title>never deployed</title>\n' > site/index.html
+
+      - name: platform pages, with Workers mode's names
+        id: pages-with-workers-names
+        continue-on-error: true
+        uses: quantecon/actions/preview-cloudflare@v0.25.0
+        with:
+          platform: pages
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          worker-name: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          account-subdomain: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          build-dir: site
+          lectures-dir: ''
+          dispatch-alias: dispatch-canary-workers
+
+      - name: platform workers, with Pages mode's name
+        id: workers-with-project-name
+        continue-on-error: true
+        uses: quantecon/actions/preview-cloudflare@v0.25.0
+        with:
+          platform: workers
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          project-name: 'qe-preview-canary'
+          build-dir: site
+          lectures-dir: ''
+          dispatch-alias: dispatch-canary-pages
+
+      - name: Both modes' names, and no platform
+        id: both-names
+        continue-on-error: true
+        uses: quantecon/actions/preview-cloudflare@v0.25.0
+        with:
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_QE_ACCOUNT_ID }}
+          worker-name: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          account-subdomain: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+          project-name: 'qe-preview-canary'
+          build-dir: site
+          lectures-dir: ''
+          dispatch-alias: dispatch-canary-workers
+
+      - name: Assert each call failed before anything was installed
+        env:
+          CASES: |
+            platform pages, with Workers mode's names|${{ steps.pages-with-workers-names.outcome }}|${{ steps.pages-with-workers-names.outputs.deployed }}|${{ steps.pages-with-workers-names.outputs.deploy-url }}
+            platform workers, with Pages mode's name|${{ steps.workers-with-project-name.outcome }}|${{ steps.workers-with-project-name.outputs.deployed }}|${{ steps.workers-with-project-name.outputs.deploy-url }}
+            both modes' names, and no platform|${{ steps.both-names.outcome }}|${{ steps.both-names.outputs.deployed }}|${{ steps.both-names.outputs.deploy-url }}
+        run: |
+          set -euo pipefail
+          bad=0
+          while IFS='|' read -r case outcome deployed url; do
+            [ -n "$case" ] || continue
+            if [ "$outcome" = failure ] && [ "$deployed" = false ] && [ -z "$url" ]; then
+              echo "✓ $case: outcome failure, deployed false, no deploy-url"
+            else
+              echo "::error::$case: expected outcome failure, deployed false and no deploy-url, got [$outcome] [$deployed] [$url]"; bad=1
+            fi
+          done <<< "$CASES"
+          if compgen -G "$RUNNER_TEMP/preview-cloudflare.*" > /dev/null; then
+            echo "::error::$(compgen -G "$RUNNER_TEMP/preview-cloudflare.*") exists, so a call got as far as the CLI install"; bad=1
+          else
+            echo "✓ nothing under RUNNER_TEMP/preview-cloudflare.*: no call reached the install"
+          fi
+          on_path=$(command -v wrangler || true)
+          if [ -z "$on_path" ]; then echo "✓ no wrangler on PATH"; else echo "::error::wrangler is on PATH, at $on_path"; bad=1; fi
+          exit "$bad"
+
+  # The jobs' annotations, once they have finished: Pages mode's legacy
+  # notice in the pages job and nowhere else, each wrong-mode call's error,
+  # and off a pull request each mode's notice of its preview URL.
+  annotations:
+    needs: [placeholder, workers, pages, wrong-mode]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Assert the jobs' notices and errors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKER: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          SUBDOMAIN: ${{ vars.CLOUDFLARE_WORKERS_SUBDOMAIN }}
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$1"; bad=1; }
+          ok() { echo "✓ $1"; }
+          gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '.jobs[] | [.name, .id, .conclusion] | @tsv' > jobs.tsv
+          cat jobs.tsv
+          mkdir -p notes
+          while IFS=$'\t' read -r name id _; do
+            [ "$name" != annotations ] || continue
+            gh api --paginate "repos/$REPO/check-runs/$id/annotations" \
+              --jq '.[] | [.annotation_level, (.message | gsub("\n"; " "))] | @tsv' > "notes/$name"
+            echo "::group::$name's annotations"; cat "notes/$name"; echo "::endgroup::"
+          done < jobs.tsv
+          # has JOB LEVEL TEXT: the job has an annotation of that level whose
+          # message starts with TEXT.
+          has() { [ -f "notes/$1" ] && awk -F'\t' -v l="$2" -v t="$3" '$1 == l && index($2, t) == 1 { f = 1 } END { exit !f }' "notes/$1"; }
+
+          legacy="Cloudflare Pages is preview-cloudflare's legacy mode."
+          if has pages notice "$legacy"; then ok "pages: the legacy notice"; else fail "pages: no notice starting [$legacy]"; fi
+          for job in placeholder workers wrong-mode; do
+            if [ -f "notes/$job" ] && grep -qF "legacy mode" "notes/$job"; then fail "$job: a legacy notice, in Workers mode or before the mode was chosen"; else ok "$job: no legacy notice"; fi
+          done
+
+          for err in \
+            "platform is pages, and this call gives worker-name and account-subdomain, which only Workers mode takes." \
+            "platform is workers, and this call gives project-name, which only Pages mode takes." \
+            "This call gives worker-name and account-subdomain, which only Workers mode takes, and project-name, which only Pages mode takes."; do
+            if has wrong-mode failure "$err"; then ok "wrong-mode: [$err]"; else fail "wrong-mode: no error starting [$err]"; fi
+          done
+
+          if [ "$EVENT_NAME" != pull_request ]; then
+            w="Cloudflare Workers preview deployed to https://dispatch-canary-workers-$WORKER.$SUBDOMAIN.workers.dev"
+            p="Cloudflare preview deployed to https://dispatch-canary-pages.qe-preview-canary.pages.dev"
+            if has workers notice "$w"; then ok "workers: [$w]"; else fail "workers: no notice [$w]"; fi
+            if has pages notice "$p"; then ok "pages: [$p]"; else fail "pages: no notice [$p]"; fi
+          fi
+          exit "$bad"
