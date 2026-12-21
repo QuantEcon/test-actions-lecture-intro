@@ -15,3 +15,5 @@ kernelspec:
 ```{bibliography} _static/quant-econ.bib
 ```
 
+
+Staged check of QuantEcon/actions v0.26.0 (preview-cloudflare toc-file): push 2.

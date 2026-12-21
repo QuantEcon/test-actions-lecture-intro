@@ -288,6 +288,7 @@ jobs:
           account-subdomain: 'quantecon'
           build-dir: '_build/html'
           lectures-dir: 'lectures'
+          toc-file: 'lectures/_toc.yml'
           dispatch-alias: ${{ env.DISPATCH_ALIAS }}
 
       # Off a pull request nobody looks at the preview, so this checks it:
