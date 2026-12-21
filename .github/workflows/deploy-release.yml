@@ -88,7 +88,7 @@ jobs:
       actions: write            # Required to dispatch the deploy on a release event
       pages: write              # Required for GitHub Pages deployment
       id-token: write           # Required for GitHub Pages OIDC
-    uses: quantecon/actions/.github/workflows/deploy-release.yml@v0.26.0
+    uses: quantecon/actions/.github/workflows/deploy-release.yml@v0
     with:
       tag: ${{ inputs.tag }}
       # asset-name: 'lecture-python-html'   # Only if a release holds two archives for its tag
