@@ -10,15 +10,16 @@
 #     and cancels a run in progress for a pull request only;
 #   - the lean image, quantecon-build, as the release gate and lecture-dp
 #     use;
-#   - both Netlify and Cloudflare Pages, in the placeholder and deploy jobs,
-#     with the canary's site, project and secret names;
+#   - three previews, on Netlify, Cloudflare Pages and Cloudflare Workers, in
+#     the placeholder and deploy jobs, with the canary's site, project,
+#     Worker and secret names;
 #   - save-cache on a pull request only, so that a run on main saves
 #     nothing that pull requests then restore;
-#   - off a pull request, both previews deploy to the dispatch-canary
+#   - off a pull request, all three previews deploy to the dispatch-canary
 #     alias, and the deploy job fails unless each serves this build's
 #     marker, compared by content. The build job writes the marker, and the
-#     check reads the deploy steps' outputs, through their ids, netlify and
-#     cloudflare.
+#     check reads the deploy steps' outputs, through their ids, netlify,
+#     cloudflare and workers.
 #
 # Four jobs, as in the template:
 #   placeholder  comments on the PR within seconds of a push, with the
@@ -27,8 +28,9 @@
 #   build        restores the execution cache, re-executes only the
 #                lectures that changed, builds the HTML, and uploads the
 #                site.
-#   deploy       deploys that site as a Netlify and a Cloudflare Pages
-#                preview, and comments on the PR with links to changed pages.
+#   deploy       deploys that site as a Netlify, a Cloudflare Pages and a
+#                Cloudflare Workers preview, and comments on the PR with links
+#                to changed pages.
 #   pdf-check    builds the PDF from the notebooks the build job executed,
 #                because malformed LaTeX can pass the HTML build and still
 #                break the PDF build, and with it the publish. The preview
@@ -294,7 +296,7 @@ jobs:
       # each provider must report deployed, and serve the build job's marker
       # with this run's commit. A pull request's previews are checked by
       # whoever opened it, and one by Dependabot deploys nothing.
-      - name: Check both previews serve this build
+      - name: Check each preview serves this build
         if: github.event_name != 'pull_request'
         env:
           NETLIFY_DEPLOYED: ${{ steps.netlify.outputs.deployed }}
